@@ -25,15 +25,23 @@ public class SecurityConfig {
     public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
         http
             .csrf(csrf -> csrf.disable())
+            .cors(cors -> {})
             .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .authorizeHttpRequests(auth -> auth
+                // Swagger / OpenAPI
+                .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
+                // Auth
                 .requestMatchers("/api/auth/**").permitAll()
+                // Categories
                 .requestMatchers(HttpMethod.GET, "/api/categories/**").hasAnyRole("ADMIN", "OPERATOR")
                 .requestMatchers("/api/categories/**").hasRole("ADMIN")
+                // Ingredients
                 .requestMatchers(HttpMethod.GET, "/api/ingredients/**").hasAnyRole("ADMIN", "OPERATOR")
                 .requestMatchers("/api/ingredients/**").hasRole("ADMIN")
+                // Products
                 .requestMatchers(HttpMethod.GET, "/api/products/**").hasAnyRole("ADMIN", "OPERATOR")
                 .requestMatchers("/api/products/**").hasRole("ADMIN")
+                // Sales
                 .requestMatchers(HttpMethod.GET, "/api/sales/**").hasAnyRole("ADMIN", "OPERATOR")
                 .requestMatchers("/api/sales/**").hasRole("ADMIN")
                 .anyRequest().authenticated()

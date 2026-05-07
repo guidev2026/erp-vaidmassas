@@ -102,6 +102,23 @@ public class SaleService {
     }
 
     @Transactional
+    public SaleResponse complete(Long id) {
+        Sale sale = saleRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Venda", id));
+
+        if (sale.getStatus() == SaleStatus.COMPLETED) {
+            throw new BusinessException("A venda já está concluída");
+        }
+        if (sale.getStatus() == SaleStatus.CANCELLED) {
+            throw new BusinessException("Não é possível concluir uma venda cancelada");
+        }
+
+        sale.setStatus(SaleStatus.COMPLETED);
+        sale = saleRepository.save(sale);
+        return toResponse(sale);
+    }
+
+    @Transactional
     public void cancel(Long id) {
         Sale sale = saleRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Venda", id));

@@ -7,6 +7,7 @@ import com.vaidmassas.dto.response.SaleItemResponse;
 import com.vaidmassas.dto.response.SaleResponse;
 import com.vaidmassas.exception.BusinessException;
 import com.vaidmassas.exception.ResourceNotFoundException;
+import com.vaidmassas.repository.IngredientRepository;
 import com.vaidmassas.repository.ProductRepository;
 import com.vaidmassas.repository.SaleRepository;
 import lombok.RequiredArgsConstructor;
@@ -14,7 +15,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 @Service
 @RequiredArgsConstructor
@@ -24,6 +27,7 @@ public class SaleService {
 
     private final SaleRepository saleRepository;
     private final ProductRepository productRepository;
+    private final IngredientRepository ingredientRepository;
 
     @Transactional(readOnly = true)
     public List<SaleResponse> findAll() {
@@ -54,6 +58,11 @@ public class SaleService {
 
         double totalAmount = 0.0;
 
+        // Coletar todos os ingredientes necessários (produto -> quantidade)
+        // Usamos LinkedHashMap para validar todos antes de baixar
+        Map<Long, Double> ingredientRequired = new LinkedHashMap<>();
+        Map<Long, String> ingredientNameMap = new LinkedHashMap<>();
+
         for (SaleItemRequest itemReq : request.getItems()) {
             Product product = productRepository.findByIdWithLock(itemReq.getProductId())
                     .orElseThrow(() -> new ResourceNotFoundException("Produto", itemReq.getProductId()));
@@ -72,17 +81,58 @@ public class SaleService {
                                 + MAX_ITEMS_PER_TRANSACTION + " unidades por transação");
             }
 
-            // Validação de estoque rigorosa
-            if (product.getStockQuantity() < itemReq.getQuantity()) {
+            // Verificar receita do produto (BOM)
+            if (product.getIngredients() == null || product.getIngredients().isEmpty()) {
                 throw new BusinessException(
-                        "Estoque insuficiente para o produto '" + product.getName()
-                                + "'. Disponível: " + product.getStockQuantity()
-                                + ", solicitado: " + itemReq.getQuantity());
+                        "O produto '" + product.getName() + "' não possui receita cadastrada");
             }
 
-            // Baixar estoque
-            product.setStockQuantity(product.getStockQuantity() - itemReq.getQuantity());
-            productRepository.save(product);
+            // Acumular a quantidade necessária de cada ingrediente
+            for (ProductIngredient pi : product.getIngredients()) {
+                double totalNeeded = pi.getQuantity() * itemReq.getQuantity();
+                Long ingId = pi.getIngredient().getId();
+                ingredientRequired.merge(ingId, totalNeeded, Double::sum);
+                ingredientNameMap.putIfAbsent(ingId, pi.getIngredient().getName());
+            }
+        }
+
+        // Validar estoque de todos os ingredientes antes de baixar
+        for (Map.Entry<Long, Double> entry : ingredientRequired.entrySet()) {
+            Long ingredientId = entry.getKey();
+            double required = entry.getValue();
+            String ingName = ingredientNameMap.get(ingredientId);
+
+            Ingredient ingredient = ingredientRepository.findByIdWithLock(ingredientId)
+                    .orElseThrow(() -> new ResourceNotFoundException("Insumo", ingredientId));
+
+            if (!ingredient.getActive()) {
+                throw new BusinessException("O insumo '" + ingName + "' não está disponível");
+            }
+
+            if (ingredient.getStockQuantity() < required) {
+                throw new BusinessException(
+                        "Estoque insuficiente do insumo '" + ingName
+                                + "'. Disponível: " + ingredient.getStockQuantity()
+                                + " " + ingredient.getUnit()
+                                + ", necessário: " + required + " " + ingredient.getUnit());
+            }
+        }
+
+        // Segunda passagem: baixar o estoque dos ingredientes e criar os SaleItems
+        for (SaleItemRequest itemReq : request.getItems()) {
+            Product product = productRepository.findByIdWithLock(itemReq.getProductId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Produto", itemReq.getProductId()));
+
+            // Baixar ingredientes
+            for (ProductIngredient pi : product.getIngredients()) {
+                double required = pi.getQuantity() * itemReq.getQuantity();
+
+                Ingredient ingredient = ingredientRepository.findByIdWithLock(pi.getIngredient().getId())
+                        .orElseThrow(() -> new ResourceNotFoundException("Insumo", pi.getIngredient().getId()));
+
+                ingredient.setStockQuantity(ingredient.getStockQuantity() - required);
+                ingredientRepository.save(ingredient);
+            }
 
             SaleItem item = SaleItem.builder()
                     .sale(sale)
@@ -127,11 +177,19 @@ public class SaleService {
             throw new BusinessException("A venda já está cancelada");
         }
 
-        // Restaurar estoque
+        // Restaurar estoque dos ingredientes (BOM reversa)
         for (SaleItem item : sale.getItems()) {
             Product product = item.getProduct();
-            product.setStockQuantity(product.getStockQuantity() + item.getQuantity());
-            productRepository.save(product);
+
+            for (ProductIngredient pi : product.getIngredients()) {
+                double returnedQuantity = pi.getQuantity() * item.getQuantity();
+
+                Ingredient ingredient = ingredientRepository.findByIdWithLock(pi.getIngredient().getId())
+                        .orElseThrow(() -> new ResourceNotFoundException("Insumo", pi.getIngredient().getId()));
+
+                ingredient.setStockQuantity(ingredient.getStockQuantity() + returnedQuantity);
+                ingredientRepository.save(ingredient);
+            }
         }
 
         sale.setStatus(SaleStatus.CANCELLED);
